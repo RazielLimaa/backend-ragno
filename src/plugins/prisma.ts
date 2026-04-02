@@ -1,5 +1,6 @@
 import { PrismaClient } from '@prisma/client';
 import { FastifyPluginAsync } from 'fastify';
+import fp from 'fastify-plugin';
 
 const prismaPlugin: FastifyPluginAsync = async (fastify) => {
   const prisma = new PrismaClient();
@@ -12,7 +13,7 @@ const prismaPlugin: FastifyPluginAsync = async (fastify) => {
   });
 };
 
-export default prismaPlugin;
+export default fp(prismaPlugin);
 
 declare module 'fastify' {
   interface FastifyInstance {

@@ -1,8 +1,56 @@
 import { FastifyPluginAsync } from 'fastify';
 import { z } from 'zod';
-import { mkdir, writeFile } from 'node:fs/promises';
-import { randomUUID } from 'node:crypto';
-import { join, extname } from 'node:path';
+import { isAllowedImageMimeType, persistImageUpload } from '../../utils/uploads.js';
+
+const productParamsSchema = z.object({
+  id: z.string().uuid(),
+});
+
+const productImageParamsSchema = z.object({
+  id: z.string().uuid(),
+  imageId: z.string().uuid(),
+});
+
+const productSizeParamsSchema = z.object({
+  id: z.string().uuid(),
+  sizeId: z.string().uuid(),
+});
+
+const productQuerySchema = z.object({
+  search: z.string().trim().min(1).optional(),
+  categoryId: z.string().uuid().optional(),
+  active: z.enum(['true', 'false']).optional(),
+});
+
+const productBodySchema = z.object({
+  name: z.string().min(2).max(120),
+  slug: z.string().min(2).max(120),
+  description: z.string().min(2).max(4000),
+  categoryId: z.string().uuid(),
+  active: z.boolean().default(true),
+  price: z.number().nonnegative().optional(),
+  sku: z.string().min(1).max(80).optional(),
+});
+
+const productUpdateSchema = productBodySchema.partial().refine(
+  (data) => Object.keys(data).length > 0,
+  { message: 'At least one field is required' }
+);
+
+const imageReorderSchema = z.object({
+  order: z.array(z.string().uuid()).min(1),
+});
+
+const sizeBodySchema = z.object({
+  label: z.string().min(1).max(60),
+  measurements: z.record(z.string().min(1), z.number().nonnegative()),
+  stock: z.number().int().min(0).optional(),
+});
+
+const sizeUpdateSchema = sizeBodySchema.partial().refine(
+  (data) => Object.keys(data).length > 0,
+  { message: 'At least one field is required' }
+);
 
 const productRoutes: FastifyPluginAsync = async (fastify) => {
   const uploadDir = process.env.UPLOAD_DIR ?? './uploads';
@@ -10,11 +58,7 @@ const productRoutes: FastifyPluginAsync = async (fastify) => {
   fastify.get('/', {
     preHandler: [fastify.authenticateAdmin],
   }, async (request) => {
-    const { search, categoryId, active } = request.query as {
-      search?: string;
-      categoryId?: string;
-      active?: string;
-    };
+    const { search, categoryId, active } = productQuerySchema.parse(request.query);
 
     return fastify.prisma.product.findMany({
       where: {
@@ -38,19 +82,8 @@ const productRoutes: FastifyPluginAsync = async (fastify) => {
 
   fastify.post('/', {
     preHandler: [fastify.authenticateAdmin],
-    schema: {
-      body: z.object({
-        name: z.string().min(2),
-        slug: z.string().min(2),
-        description: z.string().min(2),
-        categoryId: z.string().uuid(),
-        active: z.boolean().default(true),
-        price: z.number().optional(),
-        sku: z.string().optional(),
-      }),
-    },
   }, async (request, reply) => {
-    const data = request.body;
+    const data = productBodySchema.parse(request.body);
     const product = await fastify.prisma.product.create({
       data: {
         name: data.name,
@@ -68,22 +101,13 @@ const productRoutes: FastifyPluginAsync = async (fastify) => {
 
   fastify.patch('/:id', {
     preHandler: [fastify.authenticateAdmin],
-    schema: {
-      body: z.object({
-        name: z.string().min(2).optional(),
-        slug: z.string().min(2).optional(),
-        description: z.string().min(2).optional(),
-        categoryId: z.string().uuid().optional(),
-        active: z.boolean().optional(),
-        price: z.number().optional(),
-        sku: z.string().optional(),
-      }),
-    },
   }, async (request, reply) => {
-    const { id } = request.params as { id: string };
+    const { id } = productParamsSchema.parse(request.params);
+    const data = productUpdateSchema.parse(request.body);
+
     const product = await fastify.prisma.product.update({
       where: { id },
-      data: request.body,
+      data,
     });
 
     return reply.send(product);
@@ -92,7 +116,7 @@ const productRoutes: FastifyPluginAsync = async (fastify) => {
   fastify.delete('/:id', {
     preHandler: [fastify.authenticateAdmin],
   }, async (request, reply) => {
-    const { id } = request.params as { id: string };
+    const { id } = productParamsSchema.parse(request.params);
     const product = await fastify.prisma.product.update({
       where: { id },
       data: { active: false },
@@ -104,21 +128,23 @@ const productRoutes: FastifyPluginAsync = async (fastify) => {
   fastify.post('/:id/images', {
     preHandler: [fastify.authenticateAdmin],
   }, async (request, reply) => {
-    const { id } = request.params as { id: string };
+    const { id } = productParamsSchema.parse(request.params);
     const data = await request.file();
 
     if (!data) {
       return reply.code(400).send({ message: 'File is required' });
     }
 
-    await mkdir(uploadDir, { recursive: true });
-    const extension = extname(data.filename) || '.jpg';
-    const fileName = `${randomUUID()}${extension}`;
-    const filePath = join(uploadDir, fileName);
-    const buffer = await data.toBuffer();
-    await writeFile(filePath, buffer);
+    if (!isAllowedImageMimeType(data.mimetype)) {
+      return reply.code(400).send({ message: 'Invalid image type' });
+    }
 
-    const url = `/uploads/${fileName}`;
+    await fastify.prisma.product.findUniqueOrThrow({
+      where: { id },
+      select: { id: true },
+    });
+
+    const { url } = await persistImageUpload(data, uploadDir);
 
     const image = await fastify.prisma.productImage.create({
       data: {
@@ -133,7 +159,16 @@ const productRoutes: FastifyPluginAsync = async (fastify) => {
   fastify.delete('/:id/images/:imageId', {
     preHandler: [fastify.authenticateAdmin],
   }, async (request, reply) => {
-    const { imageId } = request.params as { imageId: string };
+    const { id, imageId } = productImageParamsSchema.parse(request.params);
+
+    const image = await fastify.prisma.productImage.findFirst({
+      where: { id: imageId, productId: id },
+      select: { id: true },
+    });
+
+    if (!image) {
+      return reply.code(404).send({ message: 'Image not found' });
+    }
 
     await fastify.prisma.productImage.delete({
       where: { id: imageId },
@@ -144,13 +179,20 @@ const productRoutes: FastifyPluginAsync = async (fastify) => {
 
   fastify.patch('/:id/images/reorder', {
     preHandler: [fastify.authenticateAdmin],
-    schema: {
-      body: z.object({
-        order: z.array(z.string().uuid()),
-      }),
-    },
   }, async (request, reply) => {
-    const { order } = request.body;
+    const { id } = productParamsSchema.parse(request.params);
+    const { order } = imageReorderSchema.parse(request.body);
+
+    const imageCount = await fastify.prisma.productImage.count({
+      where: {
+        productId: id,
+        id: { in: order },
+      },
+    });
+
+    if (imageCount !== order.length) {
+      return reply.code(400).send({ message: 'Invalid image order payload' });
+    }
 
     await Promise.all(
       order.map((imageId, index) =>
@@ -166,21 +208,15 @@ const productRoutes: FastifyPluginAsync = async (fastify) => {
 
   fastify.post('/:id/sizes', {
     preHandler: [fastify.authenticateAdmin],
-    schema: {
-      body: z.object({
-        label: z.string().min(1),
-        measurements: z.record(z.string(), z.number()),
-        stock: z.number().int().optional(),
-      }),
-    },
   }, async (request, reply) => {
-    const { id } = request.params as { id: string };
+    const { id } = productParamsSchema.parse(request.params);
+    const body = sizeBodySchema.parse(request.body);
     const size = await fastify.prisma.productSize.create({
       data: {
         productId: id,
-        label: request.body.label,
-        measurements: request.body.measurements,
-        stock: request.body.stock,
+        label: body.label,
+        measurements: body.measurements,
+        stock: body.stock,
       },
     });
 
@@ -189,18 +225,22 @@ const productRoutes: FastifyPluginAsync = async (fastify) => {
 
   fastify.patch('/:id/sizes/:sizeId', {
     preHandler: [fastify.authenticateAdmin],
-    schema: {
-      body: z.object({
-        label: z.string().min(1).optional(),
-        measurements: z.record(z.string(), z.number()).optional(),
-        stock: z.number().int().optional(),
-      }),
-    },
   }, async (request, reply) => {
-    const { sizeId } = request.params as { sizeId: string };
+    const { id, sizeId } = productSizeParamsSchema.parse(request.params);
+    const body = sizeUpdateSchema.parse(request.body);
+
+    const sizeExists = await fastify.prisma.productSize.findFirst({
+      where: { id: sizeId, productId: id },
+      select: { id: true },
+    });
+
+    if (!sizeExists) {
+      return reply.code(404).send({ message: 'Size not found' });
+    }
+
     const size = await fastify.prisma.productSize.update({
       where: { id: sizeId },
-      data: request.body,
+      data: body,
     });
 
     return reply.send(size);
@@ -209,7 +249,17 @@ const productRoutes: FastifyPluginAsync = async (fastify) => {
   fastify.delete('/:id/sizes/:sizeId', {
     preHandler: [fastify.authenticateAdmin],
   }, async (request, reply) => {
-    const { sizeId } = request.params as { sizeId: string };
+    const { id, sizeId } = productSizeParamsSchema.parse(request.params);
+
+    const size = await fastify.prisma.productSize.findFirst({
+      where: { id: sizeId, productId: id },
+      select: { id: true },
+    });
+
+    if (!size) {
+      return reply.code(404).send({ message: 'Size not found' });
+    }
+
     await fastify.prisma.productSize.delete({ where: { id: sizeId } });
     return reply.send({ ok: true });
   });

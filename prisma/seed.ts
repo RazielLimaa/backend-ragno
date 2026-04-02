@@ -1,21 +1,32 @@
+import '../src/load-env.ts';
 import { PrismaClient } from '@prisma/client';
-import bcrypt from 'bcryptjs';
+import {
+  createEmailLookupHash,
+  encryptAdminValue,
+  hashAdminPassword,
+} from '../src/utils/admin-security.ts';
 
 const prisma = new PrismaClient();
 
 const adminEmail = process.env.ADMIN_EMAIL ?? 'admin@ragno.local';
-const adminPassword = process.env.ADMIN_PASSWORD ?? 'change-me';
+const adminName = process.env.ADMIN_NAME ?? 'Administrador Ragno';
+const adminPassword = process.env.ADMIN_PASSWORD ?? 'ChangeMe!123';
 
 async function main() {
-  const existing = await prisma.user.findUnique({ where: { email: adminEmail } });
+  const existing = await prisma.user.findFirst({
+    select: { id: true },
+  });
+
   if (existing) {
     return;
   }
 
-  const passwordHash = await bcrypt.hash(adminPassword, 10);
+  const passwordHash = await hashAdminPassword(adminPassword);
   await prisma.user.create({
     data: {
-      email: adminEmail,
+      nameCiphertext: encryptAdminValue(adminName),
+      emailCiphertext: encryptAdminValue(adminEmail),
+      emailLookupHash: createEmailLookupHash(adminEmail),
       passwordHash,
       role: 'ADMIN',
     },

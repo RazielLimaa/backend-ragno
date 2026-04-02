@@ -3,3 +3,4 @@ node_modules
 uploads
 prisma/dev.db
 /dist
+.postgres
