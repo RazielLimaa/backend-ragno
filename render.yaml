@@ -1,0 +1,44 @@
+services:
+  - type: web
+    name: backend-ragno
+    runtime: node
+    plan: starter
+    buildCommand: npm ci && npm run build
+    preDeployCommand: npm run prisma:migrate:deploy
+    startCommand: npm start
+    healthCheckPath: /healthz
+    disk:
+      name: uploads
+      mountPath: /var/data
+      sizeGB: 10
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: DATABASE_URL
+        sync: false
+      - key: JWT_ACCESS_SECRET
+        sync: false
+      - key: JWT_REFRESH_SECRET
+        sync: false
+      - key: ADMIN_SETUP_KEY
+        sync: false
+      - key: ADMIN_DATA_ENCRYPTION_KEY
+        sync: false
+      - key: ADMIN_LOOKUP_SECRET
+        sync: false
+      - key: WHATSAPP_ADMIN_PHONE
+        sync: false
+      - key: ADMIN_NAME
+        sync: false
+      - key: ADMIN_EMAIL
+        sync: false
+      - key: ADMIN_PASSWORD
+        sync: false
+      - key: JWT_ACCESS_TTL
+        value: 15m
+      - key: JWT_REFRESH_TTL
+        value: 7d
+      - key: LOW_STOCK_THRESHOLD
+        value: 3
+      - key: UPLOAD_DIR
+        value: /var/data/uploads
